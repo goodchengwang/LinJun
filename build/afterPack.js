@@ -22,18 +22,35 @@ exports.default = async function afterPack(context) {
   console.log(`[afterPack] Dereferencing hard links in ${appOutDir}`);
 
   try {
-    // Find files with hard link count > 1, replace each with an independent copy.
-    // `cp --remove-destination` removes the target before copying, breaking the link.
-    const result = execSync(
-      `find "${appOutDir}" -type f -links +1 -exec cp --remove-destination {} {} \\;`,
-      { encoding: "utf-8", stdio: ["pipe", "pipe", "pipe"] },
-    );
+    // Find files with hard link count > 1 and dereference them
+    // The command:
+    // 1. Finds all files with hard link count > 1
+    // 2. For each file, copies it to a temporary location and back to force a new inode
+    // 3. This breaks the hard link and creates an independent copy
+    const findCommand = `find "${appOutDir}" -type f -links +1 -print0`;
+    const filesWithHardLinks = execSync(findCommand, { encoding: "utf-8", stdio: ["pipe", "pipe", "pipe"] });
 
-    if (result) {
-      console.log(`[afterPack] ${result}`);
+    if (filesWithHardLinks.trim()) {
+      const files = filesWithHardLinks.split('\0').filter(f => f.trim());
+      console.log(`[afterPack] Found ${files.length} files with hard links, dereferencing...`);
+
+      for (const file of files) {
+        try {
+          // Use cp with --reflink=never to avoid copy-on-write and --force to overwrite
+          // This creates a truly independent copy with a new inode
+          execSync(`cp --reflink=never --force "${file}" "${file}.tmp" && mv "${file}.tmp" "${file}"`, {
+            encoding: "utf-8",
+            stdio: ["pipe", "pipe", "pipe"]
+          });
+        } catch (err) {
+          console.warn(`[afterPack] Failed to dereference ${file}: ${err.message}`);
+        }
+      }
+
+      console.log("[afterPack] Hard links dereferenced successfully");
+    } else {
+      console.log("[afterPack] No hard links found");
     }
-
-    console.log("[afterPack] Hard links dereferenced successfully");
   } catch (error) {
     console.error(
       "[afterPack] Failed to dereference hard links:",
